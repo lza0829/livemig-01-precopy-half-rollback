@@ -3,11 +3,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 const STAGES = [
   { id: "迁程眉", hint: "开程与客机入档" },
   { id: "客机档", hint: "源侧客机名册" },
-  { id: "预拷流水", hint: "首轮页流入轨" },
+  { id: "预拷流水", hint: "页流入轨与砍半" },
+  { id: "砍半证", hint: "证号·轮次·世代" },
   { id: "脏页环", hint: "迭代追赶到收敛" },
   { id: "切轨窗", hint: "短窗停机切轨" },
   { id: "认领席", hint: "对端起卷认领" },
   { id: "页差帘", hint: "源对端页账" },
+  { id: "五位对拍", hint: "缺位不得可切" },
   { id: "迁成核", hint: "四位同票核对" },
 ];
 
@@ -24,7 +26,33 @@ function say(path, r) {
   if (r.ok === false && r.err) return { text: r.err, bad: true };
   if (path === "/迁面卸净") return { text: `迁面已卸净 · 世代 ${r.迁面世代 ?? "—"}` };
   if (path === "/纳入客机") return { text: r.msg || `已纳入客机 ${r.纳入 ?? ""}`.trim() };
-  if (path === "/开迁程") return { text: `迁程 ${r.程号} 已开 · 预拷 ${r.流水号}` };
+  if (path === "/开迁程") return { text: `迁程 ${r.程号} 已开 · 第 1 轮入轨` };
+  if (path === "/旁听开迁") return { text: `旁听开迁 · 程 ${r.程号}（只记簿）` };
+  if (path === "/预拷一轮" || path === "/预拷至上限") {
+    const 末 = r.末轮;
+    if (path === "/预拷至上限") {
+      return { text: 末 ? `预拷满上限 · 末轮 ${末.轮次} · ${末.态}` : "预拷未满", bad: !r.ok };
+    }
+    return {
+      text: `第 ${r.轮次} 轮 · 实写 ${r.实写字节}/${r.应收字节} · ${r.态}`,
+      bad: r.态 === "半截",
+    };
+  }
+  if (path === "/砍半") {
+    return {
+      text: `砍半证 ${r.证号} · 末轮 ${r.轮次} · 世代 ${r.砍半世代}${r.半截 ? " · 半截待收口" : ""}`,
+      bad: !!r.半截,
+    };
+  }
+  if (path === "/断电恢复") {
+    return {
+      text: r.可切 ? `断电账已收口 · 可切` : `断电账未收口 · ${r.整笔错回滚 || "不可切"}`,
+      bad: !r.可切,
+    };
+  }
+  if (path === "/清残") return { text: `半写已清残 · 砍半世代 ${r.砍半世代} 仍可翻` };
+  if (path === "/缺口补记") return { text: `缺口单 ${r.缺口号 || "—"} · 轮次 ${r.轮次} · ${r.态}` };
+  if (path === "/缺口再扫") return { text: `缺口再扫平 · 轮次 ${r.轮次}` };
   if (path === "/追赶一轮") {
     return {
       text: `第 ${r.迭代} 轮 · 脏页 ${r.脏页数} · ${r.收敛 === "是" ? "已收敛" : "未收敛"}`,
@@ -88,16 +116,23 @@ export default function App() {
   };
 
   const 核 = data?.迁成核;
+  const 闸 = data?.可切;
 
   const panel = useMemo(() => {
     if (!data) return <p className="empty">加载中…</p>;
     if (stage === "迁程眉") {
+      const 当前程 = data.迁程?.[data.迁程.length - 1]?.程号;
       return (
         <>
+          <div className={`lightbar ${闸?.迁程眉可切灯 ? "on" : "off"}`}>
+            <span className="lamp" />
+            <span>{闸?.迁程眉可切灯 ? "可切灯亮 · 证在未砍" : "可切灯灭 · 无证/缺位禁切"}</span>
+          </div>
           <div className="ops">
             <button className="primary" onClick={() => act("/迁面卸净")}>迁面卸净</button>
             <button onClick={() => act("/纳入客机")}>纳入客机</button>
-            <button onClick={() => act("/开迁程", { 机号: "机甲", 源宿: "宿甲", 对端宿: "宿乙" })}>开迁程</button>
+            <button onClick={() => act("/开迁程", { 机号: "机甲", 袋名: "bag_pcut_ok" })}>开迁程</button>
+            <button onClick={() => act("/旁听开迁", { 机号: "机乙", 袋名: "bag_pcut_ok" })}>旁听开迁</button>
             <button onClick={() => act("/零一主链")}>一键主链</button>
           </div>
           <Sheet rows={data.迁程} cols={["程号", "机号", "源宿", "对端宿", "世代", "态"]} />
@@ -108,7 +143,36 @@ export default function App() {
       return <Sheet rows={data.客机} cols={["机号", "名文", "内存页估", "态"]} />;
     }
     if (stage === "预拷流水") {
-      return <Sheet rows={data.预拷} cols={["流水号", "程号", "轮次", "页数", "字节估"]} />;
+      const 当前程 = data.迁程?.[data.迁程.length - 1]?.程号;
+      return (
+        <>
+          <div className="ops">
+            <button onClick={() => act("/预拷一轮", { 程号: 当前程 })}>预拷一轮</button>
+            <button onClick={() => act("/预拷至上限", { 程号: 当前程 })}>预拷至上限</button>
+            <button onClick={() => act("/预拷一轮", { 程号: 当前程, 带中断: true })}>中断一轮</button>
+            <button className="warn" onClick={() => act("/砍半", { 程号: 当前程 })}>砍半落证</button>
+          </div>
+          <Sheet
+            rows={data.预拷}
+            cols={["流水号", "程号", "轮次", "页数", "应收字节", "实写字节", "态", "砍半世代"]}
+          />
+        </>
+      );
+    }
+    if (stage === "砍半证") {
+      const 当前程 = data.迁程?.[data.迁程.length - 1]?.程号;
+      return (
+        <>
+          <div className="ops">
+            <button className="warn" onClick={() => act("/砍半", { 程号: 当前程 })}>砍半落证</button>
+            <button onClick={() => act("/砍半", { 程号: 当前程, 故障注入: "半截证" })}>残证注入</button>
+            <button onClick={() => act("/清残", { 程号: 当前程 })}>半写清残</button>
+            <button className="primary" onClick={() => act("/断电恢复", { 程号: 当前程 })}>断电恢复</button>
+            <a className="link" href="/api/导出砍半世代" target="_blank" rel="noreferrer">导出砍半世代 csv</a>
+          </div>
+          <Sheet rows={data.砍半证} cols={["证号", "程号", "轮次", "砍半世代", "态", "源宿", "目标宿"]} />
+        </>
+      );
     }
     if (stage === "脏页环") {
       return (
@@ -124,7 +188,11 @@ export default function App() {
       return (
         <>
           <div className="ops">
-            <button className="primary" onClick={() => act("/开窗切轨", {})}>开窗切轨</button>
+            <button
+              className={`primary ${闸?.迁程眉可切灯 ? "" : "locked"}`}
+              onClick={() => act("/开窗切轨", {})}
+            >开窗切轨</button>
+            <button className="warn" onClick={() => act("/开窗切轨", { 强制: true })}>无证强切（应红）</button>
           </div>
           <Sheet rows={data.切轨} cols={["窗号", "程号", "停机毫秒", "态"]} />
         </>
@@ -143,6 +211,39 @@ export default function App() {
     if (stage === "页差帘") {
       return <Sheet rows={data.页差} cols={["帘号", "程号", "源页账", "对端页账", "差数"]} />;
     }
+    if (stage === "五位对拍") {
+      if (!闸) return <p className="empty">尚无迁程可对拍</p>;
+      const 五位 = [
+        ["预拷末轮", 闸.预拷末轮 ? `第 ${闸.预拷末轮.轮次} 轮 · ${闸.预拷末轮.态}` : "缺位"],
+        ["迁程态", 闸.迁程态 || "缺位"],
+        ["认领空席", `${闸.认领空席} 席`],
+        ["迁程眉可切灯", 闸.迁程眉可切灯 ? "亮" : "灭"],
+        ["砍半证", 闸.砍半证?.证号 || "缺位"],
+      ];
+      return (
+        <>
+          <p className={`verdict ${闸.可切 ? "pass" : "fail"}`}>
+            {闸.可切 ? "五处齐 · 可切" : `不可切 · ${闸.原因 || "缺位"}`}
+          </p>
+          <div className="meter five">
+            {五位.map(([k, v]) => {
+              const 缺 = v === "缺位" || (k === "迁程眉可切灯" && v === "灭");
+              return (
+                <div className="cell" key={k}>
+                  <strong>{k}</strong>
+                  <span className={缺 ? "fail" : "pass"}>{v}</span>
+                </div>
+              );
+            })}
+          </div>
+          <div className="pins">
+            {Object.entries(闸.四钉 || {}).map(([k, v]) => (
+              <span key={k} className={`pin ${v ? "on" : "off"}`}>{k} {v ? "✓" : "✗"}</span>
+            ))}
+          </div>
+        </>
+      );
+    }
     if (stage === "迁成核") {
       return (
         <>
@@ -155,6 +256,8 @@ export default function App() {
               ["追赶收敛", 核?.追赶收敛],
               ["切轨已合", 核?.切轨已合],
               ["对端已起", 核?.对端已起],
+              ["砍半证有", 核?.砍半证有],
+              ["轮证对得上", 核?.轮证对得上],
             ].map(([k, v]) => (
               <div className="cell" key={k}>
                 <strong>{k}</strong>
@@ -162,11 +265,12 @@ export default function App() {
               </div>
             ))}
           </div>
+          <p className="hintline">末轮号 {核?.末轮号 ?? "—"} · 导出四列：程号、轮次、砍半世代、证号</p>
         </>
       );
     }
     return null;
-  }, [stage, data, 核]);
+  }, [stage, data, 核, 闸]);
 
   return (
     <div className="app">
